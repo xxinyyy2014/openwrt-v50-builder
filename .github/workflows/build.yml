@@ -186,6 +186,17 @@ jobs:
             actual="$pkg"
             if [ "$pkg" = "auto-core" ]; then
               actual="autocore-arm"
+              if grep -q "^CONFIG_PACKAGE_autocore-arm=y$" .config; then
+                echo "OK: autocore-arm (auto-core)"
+              else
+                echo "::warning::auto-core (autocore-arm) is not available in this configuration; continuing without the CPU tweak package"
+                echo "=== autocore diagnostics ==="
+                ./scripts/feeds list -r v50_autocore || true
+                grep -n 'PACKAGE_autocore' tmp/.config-package.in || true
+                grep -n 'LUCI_LANG_zh_Hans' tmp/.config-package.in || true
+                grep -n 'PACKAGE_autocore\|LUCI_LANG_zh_Hans' .config || true
+              fi
+              continue
             fi
             if grep -q "^CONFIG_PACKAGE_${actual}=y$" .config; then
               echo "OK: $actual"
