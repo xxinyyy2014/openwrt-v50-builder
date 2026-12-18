@@ -68,9 +68,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential clang flex bison gperf gawk \
+            build-essential clang llvm flex bison gperf gawk \
             git wget unzip rsync subversion gettext \
-            libncurses-dev libssl-dev zlib1g-dev \
+            libncurses-dev libssl-dev libelf-dev zlib1g-dev \
             python3 python3-setuptools python3-pyelftools \
             xxd zstd file ccache
 
@@ -121,7 +121,7 @@ jobs:
           cd openwrt
 
           # Combine upstream feeds.conf.default with our repo's config/feeds.conf
-          # (passwall2 + luci-theme-aurora third-party feeds).
+          # (third-party apps, themes and their runtime dependencies).
           cp feeds.conf.default feeds.conf
           echo '' >> feeds.conf
           echo '# --- appended by openwrt-v50-builder (config/feeds.conf) ---' >> feeds.conf
@@ -142,6 +142,11 @@ jobs:
           if [ -n "${{ inputs.add_packages }}" ]; then
             echo "Adding: ${{ inputs.add_packages }}"
             for pkg in ${{ inputs.add_packages }}; do
+              # "auto-core" is the builder's label for the aarch64 autocore
+              # package; map it to the real package name exposed by its feed.
+              if [ "$pkg" = "auto-core" ]; then
+                pkg="autocore-arm"
+              fi
               echo "CONFIG_PACKAGE_${pkg}=y" >> .config
             done
           fi
@@ -153,8 +158,45 @@ jobs:
             done
           fi
 
+          # ImmortalWrt's Daed backend needs kernel BTF/BPF support and the
+          # host LLVM tools for its eBPF CO-RE build.
+          case " ${{ inputs.add_packages }} " in
+            *" luci-app-daed "*)
+              cat >> .config <<'EOF'
+          CONFIG_KERNEL_DEBUG_INFO=y
+          # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
+          CONFIG_KERNEL_DEBUG_INFO_BTF=y
+          CONFIG_KERNEL_BPF_EVENTS=y
+          CONFIG_KERNEL_XDP_SOCKETS=y
+          CONFIG_NEED_BPF_TOOLCHAIN=y
+          CONFIG_USE_LLVM_HOST=y
+          EOF
+              ;;
+          esac
+
+          # Required by the autocore-arm package and its Chinese translations.
+          echo "CONFIG_LUCI_LANG_zh_Hans=y" >> .config
+
           # Resolve dependencies / fill in defaults
           make defconfig
+
+          echo "=== Verify requested packages ==="
+          MISSING=0
+          for pkg in ${{ inputs.add_packages }}; do
+            actual="$pkg"
+            if [ "$pkg" = "auto-core" ]; then
+              actual="autocore-arm"
+            fi
+            if grep -q "^CONFIG_PACKAGE_${actual}=y$" .config; then
+              echo "OK: $actual"
+            else
+              echo "::error::requested package $pkg ($actual) was not enabled by make defconfig"
+              MISSING=1
+            fi
+          done
+          if [ "$MISSING" -ne 0 ]; then
+            exit 1
+          fi
 
           echo "=== Final package count ==="
           grep -c '^CONFIG_PACKAGE_.*=y' .config || true
