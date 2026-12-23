@@ -230,6 +230,8 @@ jobs:
           # GitHub-hosted runner limit.
           set +e
           (
+            echo "=== Preparing tools and toolchain in parallel (-j$(nproc)) ==="
+            make -j"$(nproc)" V=s prepare || exit $?
             echo "=== Building boot packages serially (-j1) ==="
             make package/boot/grub2/compile package/boot/uboot-armsr/compile -j1 V=s || exit $?
             echo "=== Building remaining packages in parallel (-j$(nproc)) ==="
