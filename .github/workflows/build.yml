@@ -228,6 +228,7 @@ jobs:
           # (grub2-efi-arm in particular). Build those serially first, then
           # compile the remaining package graph in parallel within the 6-hour
           # GitHub-hosted runner limit.
+          set +e
           (
             echo "=== Building boot packages serially (-j1) ==="
             make package/boot/grub2/compile package/boot/uboot-armsr/compile -j1 V=s || exit $?
