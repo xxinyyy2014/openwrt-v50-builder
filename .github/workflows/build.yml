@@ -4,9 +4,8 @@ name: build-v50-firmware
 # from your local reference image), lets you add/remove packages via inputs,
 # runs a full build, and uploads the resulting rootfs to a GitHub Release.
 #
-# Build takes 2-4 hours on the free ubuntu-22.04 runner due to the
-# single-threaded `make -j1` rule (grub2-efi-arm and similar packages race
-# otherwise).
+# Bootloader packages are built first with `-j1` (grub2-efi-arm races when
+# built in parallel); the rest of the build uses all available runner CPUs.
 
 on:
   workflow_dispatch:
@@ -49,7 +48,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 360   # 6h headroom; full -j1 build is ~2-4h
+    timeout-minutes: 360   # GitHub-hosted runner maximum is 6 hours
 
     steps:
       - name: Checkout
@@ -131,6 +130,14 @@ jobs:
 
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+
+          # PassWall's v2ray-plugin currently requires Go >= 1.26.11, while the
+          # v25.12.5 packages feed ships Go 1.26.4. Use ImmortalWrt's Go 1.26.12
+          # source packages instead (already present in the immortal_packages feed).
+          ./scripts/feeds uninstall golang golang1.26 || true
+          ./scripts/feeds install -p immortal_packages golang golang1.26
+          echo '=== Selected Go toolchain ==='
+          grep '^GO_VERSION_PATCH' feeds/immortal_packages/lang/golang/golang1.26/Makefile
 
       - name: Apply default config + user inputs
         run: |
@@ -214,14 +221,31 @@ jobs:
           echo "=== Target summary ==="
           grep '^CONFIG_TARGET_' .config | grep -v '^#' || true
 
-      - name: Build (single-threaded, verbose tail)
+      - name: Build (boot packages serialized, rest parallel)
         run: |
           cd openwrt
-          # -j1 is mandatory per the skill rules (grub2-efi-arm races otherwise).
-          # `set +e` so we capture the tail even on failure for diagnostics.
-          set +e
-          make -j1 V=s 2>&1 | tee build.log | tail -1500
-          echo "Build rc: ${PIPESTATUS[0]}"
+          # The bootloader packages are prone to parallel build races
+          # (grub2-efi-arm in particular). Build those serially first, then
+          # compile the remaining package graph in parallel within the 6-hour
+          # GitHub-hosted runner limit.
+          (
+            echo "=== Building boot packages serially (-j1) ==="
+            make package/boot/grub2/compile package/boot/uboot-armsr/compile -j1 V=s || exit $?
+            echo "=== Building remaining packages in parallel (-j$(nproc)) ==="
+            make -j"$(nproc)" V=s
+          ) > build.log 2>&1
+          rc=$?
+          tail -1500 build.log
+          echo "Build rc: $rc"
+          exit "$rc"
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ github.run_id }}
+          path: openwrt/build.log
+          if-no-files-found: ignore
 
       - name: Locate output image(s)
         id: locate
@@ -304,7 +328,7 @@ jobs:
             - Base config: `config/default.config` (243 packages)
             - Added packages: `${{ inputs.add_packages || '(none)' }}`
             - Removed packages: `${{ inputs.remove_packages || '(none)' }}`
-            - Build flags: `make -j1 V=s` (single-threaded)
+            - Build flags: `make -j$(nproc) V=s` (boot packages built with `-j1`)
 
             Files:
             - `openwrt-final.img.gz` — compressed rootfs (use this for the V50)
